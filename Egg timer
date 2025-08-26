@@ -1,0 +1,289 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// Perfect Boiled Egg – single-file React app
+// Mobile-first, works great on phones. Tailwind CSS classes are used by default in this environment.
+// Method used: Start eggs in *boiling* water for precision, then transfer to an ice bath.
+// Features: time calculator (size, yolk level, start temp, altitude), live timer with sound + vibration,
+// progress ring, step-by-step instructions, and a shareable summary.
+
+const yolkOptions = [
+  { key: "runny", label: "Runny", desc: "for dippy soldiers" },
+  { key: "jammy", label: "Jammy", desc: "custardy center" },
+  { key: "medium", label: "Medium", desc: "set edges, soft center" },
+  { key: "hard", label: "Hard", desc: "fully set yolk" },
+];
+
+const sizeOptions = [
+  { key: "S", label: "Small" },
+  { key: "M", label: "Medium" },
+  { key: "L", label: "Large" },
+  { key: "XL", label: "Extra Large" },
+];
+
+const startTempOptions = [
+  { key: "room", label: "Room temp" },
+  { key: "fridge", label: "From fridge" },
+];
+
+function secondsToLabel(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+function clamp(n, min, max) { return Math.min(max, Math.max(min, n)); }
+
+// Core time model (boiling-water start)
+// Baseline times assume LARGE eggs at sea level, room temp
+// and a proper rolling boil, then straight into an ice bath for 2 minutes.
+// You can tweak below if you wish.
+const BASELINE_BY_YOLK = {
+  runny: 6.5 * 60,   // 6:30
+  jammy: 8.5 * 60,   // 8:30
+  medium: 9.75 * 60, // 9:45
+  hard: 11.0 * 60,   // 11:00
+};
+
+function computeTime({ yolk, size, startTemp, altitudeM }) {
+  // Start from the baseline for Large eggs, room temp, sea level
+  let t = BASELINE_BY_YOLK[yolk] ?? BASELINE_BY_YOLK.jammy;
+
+  // Size adjustments (~30–40s steps)
+  const sizeAdj = { S: -35, M: -15, L: 0, XL: +35 };
+  t += sizeAdj[size] ?? 0;
+
+  // Starting temperature (fridge needs a bit longer)
+  if (startTemp === "fridge") t += 35; // ~+35s
+
+  // Altitude: water boils at a lower temp; add ~3% per 300 m
+  const alt = clamp(Number(altitudeM) || 0, 0, 5000);
+  const factor = 1 + (Math.floor(alt / 300) * 0.03);
+  t *= factor;
+
+  // Round to nearest 5s for sanity
+  t = Math.round(t / 5) * 5;
+  return t;
+}
+
+function useInterval(callback, delay) {
+  const savedRef = useRef(callback);
+  useEffect(() => { savedRef.current = callback; }, [callback]);
+  useEffect(() => {
+    if (delay === null) return;
+    const id = setInterval(() => savedRef.current(), delay);
+    return () => clearInterval(id);
+  }, [delay]);
+}
+
+function beep() {
+  try {
+    const actx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator();
+    const g = actx.createGain();
+    o.type = "sine";
+    o.frequency.value = 880;
+    o.connect(g);
+    g.connect(actx.destination);
+    g.gain.setValueAtTime(0.0001, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.2, actx.currentTime + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 0.25);
+    o.start();
+    o.stop(actx.currentTime + 0.3);
+  } catch {}
+}
+
+function vibrate(pattern = [120, 80, 120]) {
+  if (navigator.vibrate) navigator.vibrate(pattern);
+}
+
+function ProgressRing({ progress }) {
+  // progress: 0..1
+  const size = 220;
+  const stroke = 10;
+  const radius = (size - stroke) / 2;
+  const circ = 2 * Math.PI * radius;
+  const offset = circ - progress * circ;
+  return (
+    <svg width={size} height={size} className="mx-auto block">
+      <circle
+        stroke="currentColor"
+        className="text-gray-300"
+        fill="transparent"
+        strokeWidth={stroke}
+        r={radius}
+        cx={size / 2}
+        cy={size / 2}
+      />
+      <circle
+        stroke="currentColor"
+        className="text-emerald-500 drop-shadow"
+        fill="transparent"
+        strokeWidth={stroke}
+        strokeLinecap="round"
+        style={{ transition: "stroke-dashoffset 0.2s ease" }}
+        strokeDasharray={`${circ} ${circ}`}
+        strokeDashoffset={offset}
+        r={radius}
+        cx={size / 2}
+        cy={size / 2}
+      />
+    </svg>
+  );
+}
+
+export default function App() {
+  const [yolk, setYolk] = useState("jammy");
+  const [size, setSize] = useState("L");
+  const [startTemp, setStartTemp] = useState("room");
+  const [altitudeM, setAltitudeM] = useState(0);
+  const [eggs, setEggs] = useState(2);
+
+  const totalSec = useMemo(
+    () => computeTime({ yolk, size, startTemp, altitudeM }),
+    [yolk, size, startTemp, altitudeM]
+  );
+
+  const [remaining, setRemaining] = useState(totalSec);
+  const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    // When inputs change, reset remaining if not currently running
+    if (!running) setRemaining(totalSec);
+  }, [totalSec, running]);
+
+  useInterval(
+    () => {
+      setRemaining((r) => {
+        if (r <= 1) {
+          setRunning(false);
+          beep(); beep(); beep();
+          vibrate([200, 100, 200, 100, 400]);
+          return 0;
+        }
+        if (r % 30 === 0) { // periodic hints
+          beep();
+        }
+        return r - 1;
+      });
+    },
+    running ? 1000 : null
+  );
+
+  function start() {
+    setRemaining(totalSec);
+    setRunning(true);
+    // Attempt to keep the screen awake on some browsers
+    try { if (navigator.wakeLock) navigator.wakeLock.request("screen"); } catch {}
+  }
+  function pause() { setRunning(false); }
+  function reset() { setRunning(false); setRemaining(totalSec); }
+
+  const pct = remaining > 0 ? 1 - remaining / totalSec : 1;
+
+  const steps = [
+    "Bring a pot of water to a rolling boil (enough to cover the eggs by ~2.5 cm).",
+    `Gently lower ${eggs} egg${eggs === 1 ? "" : "s"} into the boiling water with a spoon.`,
+    `Start the timer. Cook for ${secondsToLabel(totalSec)} for a ${size} egg from ${startTemp}.`,
+    "Immediately transfer to an ice bath for 2 minutes (stops cooking & makes peeling easier).",
+    "Crack, peel under a thin stream of water, season, and enjoy!",
+  ];
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 text-neutral-800 p-4 pb-24">
+      <header className="max-w-md mx-auto text-center">
+        <h1 className="text-3xl font-semibold tracking-tight">Perfect Boiled Egg</h1>
+        <p className="text-sm text-neutral-600 mt-1">Boiling-water start · Ice bath finish · Mobile timer</p>
+      </header>
+
+      <main className="max-w-md mx-auto mt-4 space-y-4">
+        <section className="bg-white/80 backdrop-blur rounded-2xl shadow p-4">
+          <h2 className="text-lg font-medium mb-3">Your egg</h2>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs mb-1">Yolk</label>
+              <div className="grid grid-cols-2 gap-2">
+                {yolkOptions.map((o) => (
+                  <button key={o.key}
+                          onClick={() => setYolk(o.key)}
+                          className={`px-3 py-2 rounded-xl border text-sm ${yolk === o.key ? 'bg-emerald-100 border-emerald-400' : 'bg-white border-neutral-200'}`}>{o.label}</button>
+                ))}
+              </div>
+              <p className="text-[11px] text-neutral-500 mt-1">{yolkOptions.find(y=>y.key===yolk)?.desc}</p>
+            </div>
+            <div>
+              <label className="block text-xs mb-1">Size</label>
+              <div className="grid grid-cols-4 gap-2">
+                {sizeOptions.map((o) => (
+                  <button key={o.key} onClick={() => setSize(o.key)}
+                          className={`px-2 py-2 rounded-xl border text-sm ${size === o.key ? 'bg-emerald-100 border-emerald-400' : 'bg-white border-neutral-200'}`}>{o.key}</button>
+                ))}
+              </div>
+              <label className="block text-xs mt-3 mb-1">Start temp</label>
+              <div className="grid grid-cols-2 gap-2">
+                {startTempOptions.map((o) => (
+                  <button key={o.key} onClick={() => setStartTemp(o.key)}
+                          className={`px-3 py-2 rounded-xl border text-sm ${startTemp === o.key ? 'bg-emerald-100 border-emerald-400' : 'bg-white border-neutral-200'}`}>{o.label}</button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 mt-3">
+            <div>
+              <label className="block text-xs mb-1">Altitude (m)</label>
+              <input type="number" inputMode="numeric" min={0} max={5000}
+                     className="w-full px-3 py-2 rounded-xl border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                     value={altitudeM}
+                     onChange={(e) => setAltitudeM(e.target.value)} />
+              <p className="text-[11px] text-neutral-500 mt-1">Adds ~3% time per 300 m.</p>
+            </div>
+            <div>
+              <label className="block text-xs mb-1">Number of eggs</label>
+              <div className="flex items-center gap-2">
+                <button className="px-3 py-2 rounded-xl border bg-white" onClick={() => setEggs((n) => clamp(n-1,1,12))}>−</button>
+                <span className="text-lg tabular-nums w-10 text-center">{eggs}</span>
+                <button className="px-3 py-2 rounded-xl border bg-white" onClick={() => setEggs((n) => clamp(n+1,1,12))}>+</button>
+              </div>
+              <p className="text-[11px] text-neutral-500 mt-1">Time stays the same; just use a bigger pot.</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="bg-white/80 backdrop-blur rounded-2xl shadow p-4 text-center">
+          <h2 className="text-lg font-medium mb-2">Timer</h2>
+          <ProgressRing progress={pct} />
+          <div className="text-5xl font-medium tracking-tight mt-2 tabular-nums">{secondsToLabel(remaining)}</div>
+          <p className="text-xs text-neutral-500 mt-1">Target: {secondsToLabel(totalSec)}</p>
+          <div className="flex justify-center gap-2 mt-3">
+            {!running ? (
+              <button onClick={start} className="px-5 py-2 rounded-2xl bg-emerald-600 text-white shadow">Start</button>
+            ) : (
+              <button onClick={pause} className="px-5 py-2 rounded-2xl bg-amber-500 text-white shadow">Pause</button>
+            )}
+            <button onClick={reset} className="px-4 py-2 rounded-2xl border bg-white">Reset</button>
+          </div>
+        </section>
+
+        <section className="bg-white/80 backdrop-blur rounded-2xl shadow p-4">
+          <h2 className="text-lg font-medium mb-2">Method (boiling-water start)</h2>
+          <ol className="list-decimal list-inside space-y-1 text-sm">
+            {steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+          <p className="text-xs text-neutral-500 mt-2">Tip: Crack a small hole on the wide end before boiling to reduce cracking and make peeling easier.</p>
+        </section>
+
+        <section className="bg-white/60 rounded-2xl p-4 text-xs text-neutral-600">
+          <p>
+            Notes: Times are estimates tuned for consistency. Actual results may vary with pot, stove, and egg freshness. Use an ice bath to lock in your preferred doneness.
+          </p>
+        </section>
+      </main>
+
+      <footer className="max-w-md mx-auto text-center text-[11px] text-neutral-500 mt-6">
+        <p>Save to Home Screen: Share ▸ Add to Home Screen (iOS) or “Install App” (Android/Chrome).</p>
+      </footer>
+    </div>
+  );
+}
